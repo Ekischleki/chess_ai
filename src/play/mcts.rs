@@ -40,14 +40,21 @@ impl<G: Game + Eq> Tree<G> {
 }
 
 impl<G: Game> Tree<G> {
-
+    pub fn root(&self) -> Rc<RefCell<Node<G>>> {
+        self.root_node.clone()
+    }
     pub fn new(g: G) -> Self {
         Self { root_node: Rc::new(RefCell::new(Node {children: None, game: g, value: 0.0, visits: 0, terminal_status: TerminalStatus::Ongoing})) }
     }
 
     pub fn run_rounds(&mut self, rounds: usize, model: &G::Model) -> Option<Rc<RefCell<Node<G>>>> {
-        for _ in 0..rounds {
+        loop {
             self.round(model);
+            if let Some(c) = &self.root_node.borrow().children {
+                if c.iter().any(|c| c.borrow().visit_count > rounds) {
+                    break;
+                }
+            }
         }
         self.get_best_follow()
     }
@@ -76,7 +83,7 @@ impl<G: Game> Tree<G> {
         let mut path = vec![];
         while let Some(c) = &current_node.clone().borrow().children {
             let parent_visits = current_node.borrow().visits + 1;
-            let (c, _ucb) = c.iter().map(|c| (c, c.borrow().ucb(parent_visits))).max_by(|a, b| a.1.cmp(&b.1)).unwrap();
+            let (c, _ucb) = c.iter().map(|c| (c, c.borrow().ucb(parent_visits, path.is_empty()))).max_by(|a, b| a.1.cmp(&b.1)).unwrap();
             path.push((current_node.clone(), c.clone()));
             current_node = c.borrow().node.clone(); 
         }
@@ -112,6 +119,10 @@ impl<G: Game> Tree<G> {
 
             n.visits += 1;
             c.update_value(value);
+            if n.visits == 500 {
+                drop(c);
+                //n.temperature(1.5, 1.0 / 500.0);
+            }
         }
     }
 }
@@ -132,7 +143,10 @@ impl<G: Game> Connection<G> {
     pub fn avg_value(&self) -> f32 {
         if self.visit_count == 0 {0.0} else {self.value_sum / self.visit_count as f32}
     }
-    pub fn ucb(&self, parent_visits: usize) -> f32 {
+    pub fn ucb(&self, parent_visits: usize, is_root_child: bool) -> f32 {
+        if is_root_child && self.visit_count < 15 {
+            return 999.0;
+        }
         self.avg_value() + C_PUCT * self.policy * ((parent_visits as f32).sqrt() / (1 + self.visit_count) as f32)
     }
 }
@@ -148,6 +162,24 @@ pub struct Node<G: Game> {
 
 
 impl<G: Game> Node<G> {
+    pub fn temperature(&mut self, t: f32, epsilon: f32) {
+        //println!("Apply temperature");
+        let t = 1.0 / t;
+        let mut p_sum = 0.0;
+        let c = match self.children.as_ref() {
+            Some(c) => c,
+            None => return
+        }; 
+        for p in c {
+            let mut p = p.borrow_mut();
+            p.policy = p.policy.max(epsilon).powf(t);
+            p_sum += p.policy;
+        }
+        for p in c {
+            let mut p = p.borrow_mut();
+            p.policy /= p_sum;
+        }
+    }
     pub fn expand(&mut self, m: &G::Model) -> f32 {
         match self.terminal_status {
             TerminalStatus::Lost => return -1.0,

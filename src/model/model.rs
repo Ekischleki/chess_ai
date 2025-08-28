@@ -6,11 +6,12 @@ use burn::{module::Module, nn::loss::{CrossEntropyLoss, CrossEntropyLossConfig, 
 use crate::{chess_handler::policy_mask_creator::POLICY_SIZE, model::{feature_extractor::FeatureExtractor, frontend::Frontend, tail::Tail}};
 
 const FEATURE_NUM: usize = 128;
-const RES_BLOCKS: usize = 10;
+const RES_BLOCKS: usize = 12;
 
 const BOTTLENECK_FEATURE_NUM: usize = FEATURE_NUM / 4;
+//16;
 const SINGLE_STATE_INPUT_FEATURES: usize = 12 + 4 + 1 + 1 + 1; // 12 for 6 different piece types * 2 colors, 4 for castling rights, 1 for en passant, 1 for how often the position has repeated, 1 for 50 move rule
-const TEMPORAL_BOARDS: usize = 1; // 4 for the last 4 half moves.
+pub const TEMPORAL_BOARDS: usize = 8; // 8 for the last 4 moves.
 const INPUT_CHANNELS: usize = SINGLE_STATE_INPUT_FEATURES * TEMPORAL_BOARDS;
 const FIELD_WIDTH: usize = 8;
 const FIELD_HEIGHT: usize = 8;
@@ -42,12 +43,14 @@ impl<B: Backend> Model<B> {
 impl<B: AutodiffBackend> Model<B> {
     ///Returns value, policy loss
     pub fn step(&self, input_state: Tensor<B, 4>, policy_mask: Tensor<B, 2, burn::tensor::Bool>, value_target: Tensor<B, 2>, policy_target: Tensor<B, 2>) -> TrainOutput<(f32, f32)> {
+        let batches = input_state.shape().dims[0];
         let (value_logits, policy_logits) = self.forward(input_state, policy_mask);
         let mse_loss = MseLoss::new();
         let value_loss = mse_loss.forward(value_logits, value_target, burn::nn::loss::Reduction::Mean);
         let value_loss_item = value_loss.clone().into_scalar().to_f32();
         let policy_logits = softmax(policy_logits, 1);
-        let policy_loss = /*self.cross_entropy_loss*/soft_cross_entropy(policy_logits, policy_target);
+        let policy_loss = /*self.cross_entropy_loss*/mse_loss.forward(policy_logits, policy_target, burn::nn::loss::Reduction::Sum) / batches as f32;
+        
         let policy_loss_item = policy_loss.clone().into_scalar().to_f32();
         let total_loss = value_loss + policy_loss;
         let grads = total_loss.backward();

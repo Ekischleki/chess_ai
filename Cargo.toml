@@ -10,3 +10,5 @@ rand = "0.9.2"
 regex = "1.11.1"
 zstd = "0.13.3"
 tic_tac_toe = { path = "../tic_tac_toe"}
+rand_distr = "0.5.1"
+tokio = "1.47.1"

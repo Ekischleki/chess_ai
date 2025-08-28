@@ -28,8 +28,8 @@ pub fn print_board(board: &Board) {
             let piece_color = board.color_on(square);
             let white = (rank + file) % 2 == 1;
             match piece {
-                Some(piece) => rank_buffer.push(piece_to_char(piece, piece_color.unwrap() == Color::White)),
-                None => rank_buffer.push(if white {WHITE_SQUARE} else {BLACK_SQUARE}),
+                Some(piece) => {rank_buffer.push(piece_to_char(piece, piece_color.unwrap() == Color::White)); rank_buffer.push(' ');},
+                None => for _ in 0..2 {rank_buffer.push(if white {WHITE_SQUARE} else {BLACK_SQUARE})},
             }
         }
         println!("{}", rank_buffer);

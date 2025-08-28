@@ -8,6 +8,7 @@ pub trait Game {
     fn is_terminal(&self) -> TerminalStatus;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalStatus {
     Won,
     Lost,
