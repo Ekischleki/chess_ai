@@ -18,11 +18,43 @@ const BLACK_SQUARE: char = '▒';
 const WHITE_SQUARE: char = '█';
 
 
-
-pub fn print_board(board: &Board) {
+pub fn get_string(board: &Board, space_pieces: bool) -> String {
     let mut rank_buffer = String::new();
+    let mut board_string = String::new();
     for rank in (0..8).rev() {
         for file in 0..8 {
+            let square = Square::make_square(Rank::from_index(rank), File::from_index(file));
+            let piece = board.piece_on(square.clone());
+            let piece_color = board.color_on(square);
+            let white = (rank + file) % 2 == 1;
+            match piece {
+                Some(piece) => {
+                    rank_buffer.push(piece_to_char(piece, piece_color.unwrap() == Color::White)); 
+                    if space_pieces {
+                        rank_buffer.push(' ');
+                    }
+                },
+                None => for _ in 0..2 {rank_buffer.push(if white {WHITE_SQUARE} else {BLACK_SQUARE})},
+            }
+        }
+        board_string.push_str(&rank_buffer);
+        board_string.push('\n');
+        rank_buffer.clear();
+    }
+    board_string
+}
+
+pub fn print_board(board: &Board, flip: bool) {
+    /*
+    let mut rank_buffer = String::new();
+    for mut rank in 0..8 {
+        if !flip {
+            rank = 7 - rank;
+        }
+        for mut file in 0..8 {
+            if flip {
+                file = 7 - file;
+            }
             let square = Square::make_square(Rank::from_index(rank), File::from_index(file));
             let piece = board.piece_on(square.clone());
             let piece_color = board.color_on(square);
@@ -35,6 +67,8 @@ pub fn print_board(board: &Board) {
         println!("{}", rank_buffer);
         rank_buffer.clear();
     }
+     */
+    println!("{}", get_string(board, true));
 }
 
 pub fn piece_to_char(piece: Piece, white: bool) -> char {

@@ -1,24 +1,35 @@
 #![recursion_limit = "256"]
 
-use crate::chess_handler::load_db::GameStream;
+use std::io::stdin;
 
-pub mod model;
+use crate::training::selfplay_player::learn_path;
+
 pub mod chess_handler;
-pub mod training;
+pub mod model;
 pub mod play;
+pub mod training;
 
 fn main() {
-    let mut temp_test = vec![
-        0.5,
-        0.1,
-        0.3,
-        0.07,
-        0.03,
-    ];
-    training::mcts::temperature(&mut temp_test, 0.2, 0.0);
-    println!("{:#?}", temp_test);
+    //let mut input = String::new();
+    //println!("Enter model");
+    //stdin().read_line(&mut input);
+    //let model = match input.trim() {
+    //    "s" => "model.bin",
+    //    _ => "modelLatestNoSelfplay.bin"
+    //};
+    play::play::play_path("model.bin");
+    let mut skip = 200000;
+    learn_path("model.bin", "selfplay.data", skip);
+
+    loop {
+        training::selfplay_player::play_path("modelLatestNoSelfplay.bin", 12, 150, 30000);
+        learn_path("model.bin", "selfplay.data", skip);
+        skip += 30000;
+    }
 
     //GameStream::new("/home/eki/legalstuff/database/lichess_db_standard_rated_2025-01.pgn.zst").unwrap().benchmark();
-    play::play::play_path("model.bin");
-    training::train::train_from_db("/home/eki/legalstuff/database/lichess_db_standard_rated_2025-01.pgn.zst", Some("model.bin"));
+    training::train::train_from_db(
+        "/home/eki/legalstuff/database/lichess_db_standard_rated_2025-01.pgn.zst",
+        Some("model.bin"),
+    );
 }

@@ -1,21 +1,20 @@
 //I was too lazy to let mcts be generically batchable, so I copied and adjusted it (Call it rapid prototyping :P)
 
 
-use std::{cell::RefCell, rc::Rc, sync::{Arc, Mutex, RwLock}};
+use std::sync::{Arc, RwLock};
 
 use burn::{prelude::Backend, tensor::{Bool, ElementComparison, Tensor}};
-use chess::MoveGen;
-use rand::{random, seq::index, Rng};
+use rand::Rng;
 use rand_distr::Distribution;
 use tokio::sync::Notify;
 
-use crate::{chess_handler::{self, state_to_vec::state_to_tensor}, model::model::{Model, TEMPORAL_BOARDS}, play::{chess_game::ChessGame, game::{Game, TerminalStatus}}, training::selfplay_evaluator::{EvalAgentAPI, EvalHandle}};
+use crate::{chess_handler::{self, state_to_vec::state_to_tensor}, model::model::TEMPORAL_BOARDS, play::{chess_game::ChessGame, game::{Game, TerminalStatus}}, training::selfplay_evaluator::{EvalAgentAPI, EvalHandle}};
 
 pub struct Tree<G: Game + Send> {
     root_node: Arc<RwLock<Node<G>>>,
 }
 
-const C_PUCT: f32 = 2.0;
+const C_PUCT: f32 = 3.0;
 
 pub fn dirichlet(alpha: f32, size: usize) -> Vec<f32> {
     let mut rng = rand::rng();
@@ -35,7 +34,7 @@ pub fn dirichlet(alpha: f32, size: usize) -> Vec<f32> {
     samples
 }
 
-const DIRICHLET_ALPHA: f32 = 0.3;
+const DIRICHLET_ALPHA: f32 = 2.0;
 
 //How much random noise vs actual policy the policy at the root node should be. Higher mixing leads to more exploration
 const NOISE_MIXING: f32 = 0.25;
@@ -78,7 +77,7 @@ impl<B: Backend> Tree<ChessGame<B>> {
     }
 
     pub async fn run_rounds(&mut self, rounds: usize, eval_agent_api: Arc<tokio::sync::Mutex<EvalAgentAPI<B>>>, temp: f32) -> Option<Arc<RwLock<Node<ChessGame<B>>>>> {
-        while self.root().read().unwrap().visits < rounds {
+        for _ in 0..rounds {
             self.round(eval_agent_api.clone()).await;
         }
         self.sample_follow(temp)
@@ -90,7 +89,7 @@ impl<B: Backend> Tree<ChessGame<B>> {
         let root_visits = root.visits as f32;
         
         let mut move_distr: Vec<_> = root.children.as_ref()?.iter().map(|c| c.read().unwrap().visit_count as f32 / root_visits).collect();
-        temperature(&mut move_distr, temp, 0.001);
+        temperature(&mut move_distr, temp, 0.00001);
 
         let m = sample_index(&move_distr)?;
 
@@ -113,12 +112,30 @@ impl<B: Backend> Tree<ChessGame<B>> {
         return path;
     }
     async fn expand_node(game: Arc<RwLock<Node<ChessGame<B>>>>, eval_agent_api: Arc<tokio::sync::Mutex<EvalAgentAPI<B>>>) -> f32 {
+
         let (notify, handle) = {
-            game.read().unwrap().make_expand_request(eval_agent_api)
+            let game = game.read().unwrap();
+            if game.terminal_status != TerminalStatus::Ongoing {
+                return game.get_trivial_eval().expect("Expected game to have trivial eval");
+            }
+            game.make_expand_request()
         };
+
+        //We have to do the api access outside of the functions where game is borrowed to keep it send :>
+        { //Free the lock as quickly as possible
+            let mut eval_agent = eval_agent_api.lock().await;
+            eval_agent.schedule_evaluations.push((handle.clone(), notify.clone()));
+        }
+
+
         notify.notified().await;
 
-        game.write().unwrap().expand(handle)
+        let (value, policy) = match handle.lock().await.get_output() {
+            Some((v, p)) => (v, p),
+            _ => panic!("Expected output variant")
+        };
+        assert!((0.999..1.001).contains(&policy.iter().sum::<f32>()));
+        game.write().unwrap().expand(value, policy)
     }
     pub async fn round(&mut self, eval_agent_api: Arc<tokio::sync::Mutex<EvalAgentAPI<B>>>) {
         let s = self.select();
@@ -173,9 +190,6 @@ impl<G: Game> Connection<G> {
         if self.visit_count == 0 {0.0} else {self.value_sum / self.visit_count as f32}
     }
     pub fn ucb(&self, parent_visits: usize, is_root_child: bool) -> f32 {
-        if is_root_child && self.visit_count < 15 {
-            return 999.0;
-        }
         self.avg_value() + C_PUCT * self.policy * ((parent_visits as f32).sqrt() / (1 + self.visit_count) as f32)
     }
 }
@@ -189,26 +203,42 @@ pub struct Node<G: Game> {
 }    
 
 pub fn temperature(v: &mut Vec<f32>, t: f32, epsilon: f32) {
-        //println!("Apply temperature");
-        let t = 1.0 / t;
-        let mut p_sum = 0.0;
-        for p in v.iter_mut() {
-            *p = p.max(epsilon).powf(t);
-            p_sum += *p;
+    if t < 0.0001 { //At this point we just use argmax
+        let mut max_idx = 0;
+        let mut max_v = 0.0;
+        for (i, v) in v.iter_mut().enumerate() {
+            if *v > max_v {
+                max_v = *v;
+                max_idx = i;
+            }
+            *v = 0.0;
         }
-        for p in v.iter_mut() {
-            *p /= p_sum;
-        }
+        v[max_idx] = 1.0;
+        return;
+    }
+    //println!("Apply temperature");
+    let t = 1.0 / t;
+    let mut p_sum = 0.0;
+    for p in v.iter_mut() {
+        *p = p.max(epsilon).powf(t);
+        p_sum += *p;
+    }
+    for p in v.iter_mut() {
+        *p /= p_sum;
+    }
 }
 
 ///Samples a random index from a distribution where all values add up to one. May return none if the distribution sum is smaller than one
 pub fn sample_index(distr: &[f32]) -> Option<usize> {
-    let val = rand::rng().random_range(0.0..=1.0);
+    let mut val = rand::rng().random_range(0.0..1.0);
+    if val == 0.0 {
+        val = 1.0;
+    }
     let mut accum = 0.0;
 
     for (idx, item) in distr.iter().enumerate() {
         accum += *item;
-        if accum > val {
+        if accum >= val {
             return Some(idx);
         }
     }
@@ -226,7 +256,7 @@ impl<B: Backend> Node<ChessGame<B>> {
         }
     }
     
-    pub fn make_expand_request(&self, eval_agent_api: Arc<tokio::sync::Mutex<EvalAgentAPI<B>>>) -> (Arc<Notify>, Arc<tokio::sync::Mutex<EvalHandle<B>>>) {
+    pub fn make_expand_request(&self) -> (Arc<Notify>, Arc<tokio::sync::Mutex<EvalHandle<B>>>) {
         let notify = Arc::new(Notify::new());
 
         let mut position_tensors = Vec::with_capacity(TEMPORAL_BOARDS);
@@ -245,11 +275,6 @@ impl<B: Backend> Node<ChessGame<B>> {
         
         let eval_handle: Arc<tokio::sync::Mutex<EvalHandle<B>>> = Arc::new(tokio::sync::Mutex::new(EvalHandle::Scheduled(position_tensor, policy_mask)));
 
-        { //Free the lock as quickly as possible
-            let mut eval_agent = eval_agent_api.blocking_lock();
-            eval_agent.v.push((eval_handle.clone(), notify.clone()));
-        }
-
         (notify, eval_handle)
     }
 
@@ -262,15 +287,16 @@ impl<B: Backend> Node<ChessGame<B>> {
         }
     }
 
-    pub fn expand(&mut self, eval_handle: Arc<tokio::sync::Mutex<EvalHandle<B>>>) -> f32 {
-        let handle = eval_handle.blocking_lock().get_output(); //Should in theory be free immediately
+    pub fn expand(&mut self, value: f32, policy: Vec<f32>) -> f32 {
 
-        let (value, policy) = match handle {
-            Some((v, p)) => (v, p),
-            _ => panic!("Expected output variant")
-        };
+        if self.terminal_status != TerminalStatus::Ongoing {
+            eprintln!("WARNING: Node has terminal status and expand was called anyways");
+            return self.get_trivial_eval().unwrap();
+        }
+
 
         let (value, children) = self.game.expand_value_policy(value, policy);
+        assert!((0.999..1.001).contains(&children.iter().map(|(p, _)| p).sum::<f32>()));
         self.children = Some(children.into_iter().map(|(policy, child)| {
             let terminal_status = child.is_terminal();
             Arc::new(RwLock::new(Connection {
@@ -288,6 +314,8 @@ impl<B: Backend> Node<ChessGame<B>> {
             }))
         }).collect());
         self.value = value;
+
         value
+        
     }
 } 

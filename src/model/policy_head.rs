@@ -1,4 +1,4 @@
-use burn::{module::Module, nn::{conv::{Conv2d, Conv2dConfig}, BatchNorm, BatchNormConfig, LeakyRelu, LeakyReluConfig, Linear, LinearConfig}, prelude::Backend, tensor::{activation::softmax, Tensor}};
+use burn::{module::Module, nn::{conv::{Conv2d, Conv2dConfig}, BatchNorm, BatchNormConfig, LeakyRelu, LeakyReluConfig, Linear, LinearConfig}, prelude::Backend, tensor::Tensor};
 
 #[derive(Module, Debug)]
 pub struct PolicyHead<B: Backend> {
@@ -26,7 +26,7 @@ impl<B: Backend> PolicyHead<B> {
         let x = self.a1.forward(x);
         let x = x.reshape([batch_size, 2 * 8 * 8]); // Flatten to [batch_size, channels * height * width]
         let x = self.l1.forward(x);
-        x.mask_fill(policy_mask, -999999.0)
+        x.mask_fill(policy_mask, -99999999.0)
         
     }
 }

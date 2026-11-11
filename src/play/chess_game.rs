@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use burn::{prelude::Backend, tensor::{activation::softmax, cast::ToElement, Bool, Tensor}};
 use chess::{Board, BoardStatus, ChessMove, MoveGen, Piece};
 
-use crate::{chess_handler::{self, state_to_vec::state_to_tensor}, model::model::{Model, TEMPORAL_BOARDS}, play::game::Game};
+use crate::{chess_handler::{self, state_to_vec::state_to_tensor}, model::model::{Model, TEMPORAL_BOARDS}, play::{chess_printer, game::Game}};
 
 #[derive(Debug, Clone)]
 pub struct ChessGame<B: Backend> {
@@ -14,6 +14,13 @@ pub struct ChessGame<B: Backend> {
     pub three_fold_counter: HashMap<u64, u8>,
     pub fifty_move_counter: u8
 }
+
+impl<B: Backend> Default for ChessGame<B> {
+    fn default() -> Self {
+        Self::new_base(Board::default(), [Board::default(); TEMPORAL_BOARDS - 1])
+    }
+}
+
 
 impl<B: Backend> PartialEq for ChessGame<B> {
     fn eq(&self, other: &Self) -> bool {
@@ -34,9 +41,10 @@ impl<B: Backend> Game for ChessGame<B> {
         
 
     fn expand_node(&self, model: &Self::Model) -> (f32, Vec<(f32, Self)>) where Self: Sized {
-        let mut position_tensors = Vec::with_capacity(TEMPORAL_BOARDS);
         let fifty_counter = self.fifty_move_counter as f32 / 50.0;
-        let rep_counter = (self.three_fold_counter.get(&self.board.get_hash()).unwrap_or(&1) - 1) as f32 / 50.0;
+        let rep_counter = (self.get_three_fold_count() - 1) as f32 / 3.0; //Lol this used to be / 50, mb
+
+        let mut position_tensors = Vec::with_capacity(TEMPORAL_BOARDS);
         for tb in self.temporal_buffer {
             let position_tensor = Tensor::<B, 3>::from(state_to_tensor(&tb, rep_counter, fifty_counter)).reshape([1, -1, 8, 8]);
             position_tensors.push(position_tensor);
@@ -57,6 +65,26 @@ impl<B: Backend> Game for ChessGame<B> {
     }
     
     fn is_terminal(&self) -> super::game::TerminalStatus {
+        let color_black = self.board.color_combined(chess::Color::Black).0;
+        let color_white = self.board.color_combined(chess::Color::White).0;
+        let black_knight_count = (self.board.pieces(Piece::Knight).0 & color_black).count_ones();
+        let black_bishop_count = (self.board.pieces(Piece::Bishop).0 & color_black).count_ones();
+        let white_knight_count = (self.board.pieces(Piece::Knight).0 & color_white).count_ones();
+        let white_bishop_count = (self.board.pieces(Piece::Bishop).0 & color_white).count_ones();
+        let white_pieces = color_white.count_ones();
+        let black_pieces = color_black.count_ones();
+
+        if 
+            (white_pieces == 1 && black_pieces == 1) || //Lonely kings or
+            (self.board.pieces(Piece::Pawn).0 == 0 &&
+            self.board.pieces(Piece::Queen).0 == 0 &&
+            self.board.pieces(Piece::Rook).0 == 0 && 
+            black_bishop_count + black_knight_count < 2 && //No more major pieces except a knight or a bishop. In theory you cant mate with only two knights either, but oh well
+            white_bishop_count + white_knight_count < 2)
+        {
+            return super::game::TerminalStatus::Draw;
+        }
+
         if self.fifty_move_counter == 50 || self.three_fold_counter.get(&self.board.get_hash()) == Some(&3) {
             return super::game::TerminalStatus::Draw;
         }
@@ -73,6 +101,9 @@ unsafe impl <G: Backend> Send for ChessGame<G> {}
 
 
 impl<B: Backend> ChessGame<B> {
+    pub fn get_three_fold_count(&self) -> u8 {
+        *self.three_fold_counter.get(&self.board.get_hash()).unwrap()
+    }
     pub fn expand_value_policy(&self, value: f32, policy: Vec<f32>) -> (f32, Vec<(f32, Self)>) {
         let mut children = Vec::new();
 
@@ -92,9 +123,12 @@ impl<B: Backend> ChessGame<B> {
     pub fn new(parent_board: &chess::Board, m: ChessMove, temporal_buffer: &[Board; TEMPORAL_BOARDS - 1], mut fifty_move_counter: u8, mut three_fold_counter: HashMap<u64, u8>) -> Self {
         let board = parent_board.make_move_new(m.clone());
         *three_fold_counter.entry(board.get_hash()).or_insert(0) += 1;
-        if board.piece_on(m.get_source()) == Some(Piece::Pawn) || board.piece_on(m.get_dest()).is_some() {
+        if parent_board.piece_on(m.get_source()) == Some(Piece::Pawn) || parent_board.piece_on(m.get_dest()).is_some() {
+            //println!("{}", m.to_string());
             fifty_move_counter = 0;
         }
+                    //chess_printer::print_board(&board);
+
         ChessGame {
             phantom: std::marker::PhantomData,
             board,

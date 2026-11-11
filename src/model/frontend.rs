@@ -18,5 +18,6 @@ impl<B: Backend> Frontend<B> {
         let x = self.c1.forward(input);
         let x = self.b1.forward(x);
         self.a1.forward(x)
+        
     }
 }

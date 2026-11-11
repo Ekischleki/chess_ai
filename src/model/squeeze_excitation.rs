@@ -1,4 +1,4 @@
-use burn::{module::Module, nn::{conv::{Conv2d, Conv2dConfig}, BatchNorm, BatchNormConfig, LeakyRelu, LeakyReluConfig, Linear}, prelude::Backend, tensor::Tensor};
+use burn::{module::Module, nn::Linear, prelude::Backend, tensor::Tensor};
 
 #[derive(Module, Debug)]
 pub struct SeLayer<B: Backend> {

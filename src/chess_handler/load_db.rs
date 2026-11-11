@@ -1,7 +1,6 @@
 use std::{fs::File, io::{BufReader, Bytes, Read}, time::Instant};
 
-use chess::{Board, ChessMove, Game};
-use regex::Replacer;
+use chess::{Board, ChessMove};
 
 const PLAYER_ELO_REGEX: &str = r#"\[WhiteElo \"(?<WhiteElo>.+)\"\]\n\[BlackElo \"(?<BlackElo>.+)\"\]"#;
 const GAME_MOVE_REGEX: &str = r#"[0-9]+\. (?<Move1>[a-zA-Z0-9\+\-\=]+)(?<MoveAnnotation>[\?\!]+)? (\{.*?\} [0-9]+.{3} )?(?<Move2>[a-zA-Z0-9\+\-\=]+)?(?<Move2Annotation>[\?\!]+)?"#;
@@ -159,7 +158,7 @@ impl GameStream {
         let mut enpassant_fix_bdg;
         let mut promotion_fix_bdg;
         for mut m in moves {
-            if let Some(ep_square) = board.en_passant() {
+            if let Some(_ep_square) = board.en_passant() {
                 //println!("En passant file: {:?}, ep rank {:?}", ep_square.get_file(), ep_square.get_rank());
                 enpassant_fix_bdg = Self::normalize_move(&m, &board);
                 m = &enpassant_fix_bdg;

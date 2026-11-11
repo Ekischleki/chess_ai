@@ -70,7 +70,7 @@ pub fn train_from_db(db_path: &str, model_path: Option<&str>) {
                     fifty_move_counter = 0;
                 }
 
-                let mut encountered = encountered_boards.entry(b.get_hash()).or_insert(0);
+                let encountered = encountered_boards.entry(b.get_hash()).or_insert(0);
                 *encountered += 1;
                 temporal_buffer.push_back(b);
                 temporal_buffer.pop_front();
