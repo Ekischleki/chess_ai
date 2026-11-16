@@ -6,11 +6,12 @@ use stockfish::{EngineOutput, EvalType, Stockfish};
 use crate::{
     chess_handler::policy_mask_creator::{POLICY_SIZE, move_to_policy_index},
     play::gaming_manager::GamingManager,
+    training::mcts::temperature,
 };
 
 pub fn create_games() {
-    let manager = GamingManager::new("./modelStockfish.bin");
-    manager.runtime().spawn(|| async {});
+    let mut stockfish = Stockfish::new("./stockfish-linux-x86-64-universal").unwrap();
+    eval_stockfish(Board::default(), &mut stockfish);
 }
 
 pub fn eval_stockfish(board: Board, stockfish: &mut Stockfish) -> (f32, [f32; POLICY_SIZE]) {
@@ -29,7 +30,6 @@ pub fn eval_stockfish(board: Board, stockfish: &mut Stockfish) -> (f32, [f32; PO
     }
 
     softmax(&mut policy_vector);
-
     (value, policy_vector)
 }
 
@@ -60,9 +60,9 @@ fn output_to_value(output: EngineOutput) -> f32 {
         EvalType::Mate =>
         //Further away checkmates become less impressive
         {
-            ((100 - eval.value().abs().min(25)) * eval.value().signum()) as f32
+            ((30 - eval.value().abs().min(10)) * eval.value().signum()) as f32
         }
 
-        EvalType::Centipawn => eval.value() as f32 * 0.75,
+        EvalType::Centipawn => eval.value() as f32 * 0.0075,
     }
 }

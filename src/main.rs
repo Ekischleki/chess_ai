@@ -2,6 +2,8 @@
 
 use std::io::stdin;
 
+use chess_ai::training::stockfish_study;
+
 use crate::training::selfplay_player::learn_path;
 
 pub mod chess_handler;
@@ -10,6 +12,7 @@ pub mod play;
 pub mod training;
 
 fn main() {
+    stockfish_study::create_games();
     //let mut input = String::new();
     //println!("Enter model");
     //stdin().read_line(&mut input);

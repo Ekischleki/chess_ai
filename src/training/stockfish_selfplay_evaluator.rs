@@ -1,7 +1,14 @@
 use burn::{
-    nn::InstanceNorm,
+    module::Module,
+    nn::{
+        InstanceNorm,
+        loss::{MseLoss, Reduction},
+    },
+    optim::{AdamConfig, Optimizer},
     prelude::Backend,
-    tensor::{Bool, Tensor, activation::softmax},
+    record::{BinFileRecorder, FullPrecisionSettings},
+    tensor::{Bool, Tensor, activation::softmax, backend::AutodiffBackend},
+    train::TrainOutput,
 };
 use itertools::MultiUnzip;
 use std::{mem, sync::Arc, time::Duration};
@@ -10,14 +17,14 @@ use tokio::{
     time::Instant,
 };
 
-use crate::model::model::Model;
+use crate::model::model::{Model, soft_cross_entropy_per_batch};
 
 pub struct EvaluationAgent<B: Backend> {
     pub api: Arc<tokio::sync::Mutex<EvalAgentAPI<B>>>,
-    pub model: Model<B>,
+    pub model: Option<Model<B>>,
 }
 
-impl<B: Backend> EvaluationAgent<B> {
+impl<B: Backend + AutodiffBackend> EvaluationAgent<B> {
     pub fn new(model: Model<B>) -> (Self, Arc<Mutex<EvalAgentAPI<B>>>) {
         let api = Arc::new(Mutex::new(EvalAgentAPI {
             schedule_evaluations: vec![],
@@ -25,18 +32,19 @@ impl<B: Backend> EvaluationAgent<B> {
         }));
         (
             Self {
-                model,
+                model: Some(model),
                 api: api.clone(),
             },
             api,
         )
     }
-    pub async fn run(self) {
-        let start_time = Instant::now();
+    pub async fn run(mut self) {
+        let mut start_time = Instant::now();
         let mut evaluations_counter = 0;
         let mut iteration_counter = 0;
+        let mut opt = AdamConfig::new().init();
         loop {
-            tokio::time::sleep(Duration::from_millis(1)).await; //Allow for greater pooling
+            tokio::time::sleep(Duration::from_millis(5)).await; //Allow for greater pooling
 
             let mut handles = Vec::new();
             let mut inputs = Vec::new();
@@ -88,7 +96,12 @@ impl<B: Backend> EvaluationAgent<B> {
             let expected_values: Tensor<B, 2> = Tensor::stack(expected_values, 0);
             let expected_policies: Tensor<B, 2> = Tensor::stack(expected_policies, 0);
 
-            let (value, policy) = self.model.forward(boards, policy_masks);
+            let (value, policy) = self.model.as_ref().unwrap().forward(boards, policy_masks);
+
+            let loss = (value.clone() - expected_values).powi_scalar(2);
+            let loss = loss.squeeze(1);
+            let loss = loss + soft_cross_entropy_per_batch(policy.clone(), expected_policies);
+
             let policy_length = policy.dims()[1];
             let policy = softmax(policy, 1);
             let values = value
@@ -98,16 +111,39 @@ impl<B: Backend> EvaluationAgent<B> {
                 .expect("Expected values")
                 .into_iter();
             let policies = policy.to_data_async().await.to_vec::<f32>().unwrap();
+            let loss_data = loss.to_data_async().await.to_vec::<f32>().unwrap();
             let policies = policies.chunks_exact(policy_length);
 
-            for ((v, p), (h, n)) in values.zip(policies).zip(handles) {
+            for (((v, p), (h, n)), l) in values.zip(policies).zip(handles).zip(loss_data) {
                 let mut h = h.lock().await;
-                *h = EvalHandle::Output(v, p.to_vec());
+                *h = EvalHandle::Output(Output {
+                    value: v,
+                    policy: p.to_vec(),
+                    loss: l,
+                });
                 drop(h); //we dont wanna be holding the lock to h anymore once our thread notifies the waiters
                 n.notify_waiters();
             }
+
+            let loss = loss.mean();
+
+            let grads = loss.backward();
+
+            let training_output = TrainOutput::new(self.model.as_ref().unwrap(), grads, ());
+            self.model = Some(opt.step(0.00005, self.model.take().unwrap(), training_output.grads));
+
+            self.model
+                .clone()
+                .save_file(
+                    "./modelStockfish",
+                    &BinFileRecorder::<FullPrecisionSettings>::new(),
+                )
+                .unwrap();
+
             iteration_counter += 1;
             if iteration_counter % 100 == 0 {
+                start_time = Instant::now();
+                evaluations_counter = 0;
                 println!(
                     "Current speed {:.2} eval/sec",
                     evaluations_counter as f32 / start_time.elapsed().as_secs_f32()
